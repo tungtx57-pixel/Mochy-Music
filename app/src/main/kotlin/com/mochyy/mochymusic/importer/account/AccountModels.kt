@@ -70,6 +70,21 @@ enum class AccountService(
         label = "YouTube Music",
         loginUrl = null,
         webOrigins = emptyList(),
+    ),
+    SOUNDCLOUD(
+        route = "soundcloud",
+        label = "SoundCloud",
+        loginUrl = "https://soundcloud.com/signin",
+        webOrigins = listOf(
+            "https://soundcloud.com",
+            "https://m.soundcloud.com",
+            "https://secure.soundcloud.com",
+            "https://api-v2.soundcloud.com",
+            "https://api-auth.soundcloud.com",
+        ),
+        playerOrigins = setOf("https://soundcloud.com", "https://m.soundcloud.com"),
+        apiHosts = setOf("soundcloud.com"),
+        desktopSite = false,
     );
 
     companion object {
@@ -140,6 +155,7 @@ class WebPlayerQuery(
 // session tokens, client headers and pathfinder queries captured while the user signs in
 class CapturedCredentials {
     private val bearers = LinkedHashMap<String, String>()
+    private val oauthTokens = LinkedHashMap<String, String>()
     private val bearerSeenAt = HashMap<String, Long>()
     private val verifiedUserTokens = LinkedHashSet<String>()
     private val anonymousTokens = HashSet<String>()
@@ -156,6 +172,18 @@ class CapturedCredentials {
         val trimmed = value.trim()
         when (name.trim().lowercase()) {
             "authorization" -> {
+                if (trimmed.startsWith("OAuth ", ignoreCase = true)) {
+                    val token = trimmed.substring(6).trim().trim('"')
+                    if (token.length < 15) return
+                    synchronized(this) {
+                        oauthTokens.remove(token)
+                        oauthTokens[token] = hostOf(url)
+                        while (oauthTokens.size > MAX_TOKENS) {
+                            oauthTokens.remove(oauthTokens.keys.first())
+                        }
+                    }
+                    return
+                }
                 if (!trimmed.startsWith("Bearer ", ignoreCase = true)) return
                 val token = trimmed.substring(7).trim()
                 if (token.length < 20) return
@@ -260,6 +288,22 @@ class CapturedCredentials {
         ordered.toList()
     }
 
+    // newest first, combining OAuth tokens and any Bearer tokens seen for hostSuffix
+    fun untriedOAuthTokens(hostSuffix: String): List<String> = synchronized(this) {
+        val ordered = LinkedHashSet<String>()
+        oauthTokens.entries.toList().asReversed().forEach { (token, host) ->
+            if (token !in tried && (host.isEmpty() || host.endsWith(hostSuffix))) {
+                ordered += token
+            }
+        }
+        bearers.entries.toList().asReversed().forEach { (token, host) ->
+            if (token !in tried && token !in anonymousTokens && (host.isEmpty() || host.endsWith(hostSuffix))) {
+                ordered += token
+            }
+        }
+        ordered.toList()
+    }
+
     fun newestBearer(hostSuffix: String): String? = synchronized(this) {
         verifiedUserTokens.lastOrNull { token ->
             val host = bearers[token].orEmpty()
@@ -307,6 +351,7 @@ class CapturedCredentials {
     fun clear() {
         synchronized(this) {
             bearers.clear()
+            oauthTokens.clear()
             bearerSeenAt.clear()
             verifiedUserTokens.clear()
             anonymousTokens.clear()

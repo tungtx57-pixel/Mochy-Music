@@ -2536,7 +2536,7 @@ class MusicService :
                 }
             }
         }
-        if (mediaId.startsWith(com.mochyy.mochymusic.modules.web.ProviderCatalog.prefix)) return
+        if (mediaId.startsWith(com.mochyy.mochymusic.modules.web.ProviderCatalog.prefix) || ':' in mediaId) return
         if (!database.hasRelatedSongs(mediaId)) {
             val relatedEndpoint =
                 CatalogBackend.next(WatchEndpoint(videoId = mediaId)).getOrNull()?.relatedEndpoint
@@ -3022,7 +3022,7 @@ class MusicService :
         val seedItem = (player.mediaItemCount - 1 downTo 0)
             .asSequence()
             .map { player.getMediaItemAt(it) }
-            .firstOrNull { !it.mediaId.startsWith("LOCAL_") && it.mediaId !in usedInfiniteSeeds && !it.unwanted() }
+            .firstOrNull { !it.mediaId.startsWith("LOCAL_") && ':' !in it.mediaId && it.mediaId !in usedInfiniteSeeds && !it.unwanted() }
             ?: return emptyList()
         val seed = seedItem.mediaId
         usedInfiniteSeeds += seed
@@ -3110,7 +3110,7 @@ class MusicService :
         title: String,
         generation: Int,
     ) {
-        if (currentMediaId.startsWith("LOCAL_")) {
+        if (currentMediaId.startsWith("LOCAL_") || ':' in currentMediaId) {
             showBanner(getString(R.string.radio_failed))
             return
         }
@@ -3187,7 +3187,7 @@ class MusicService :
         }
         if (!playerInitialized.value) return
         val currentId = player.currentMediaItem?.mediaId ?: return
-        if (currentId.startsWith("LOCAL_")) {
+        if (currentId.startsWith("LOCAL_") || ':' in currentId) {
             queueMoodChips.value = emptyList()
             queueMoodSeedId = null
             return
@@ -3217,7 +3217,7 @@ class MusicService :
         if (!CatalogBackend.queueMoodsEnabled.value || !playerInitialized.value) return
         val endpoint = chip.endpoint ?: return
         val currentId = player.currentMediaItem?.mediaId ?: return
-        if (currentId.startsWith("LOCAL_")) return
+        if (currentId.startsWith("LOCAL_") || ':' in currentId) return
         queueMoodJob?.cancel()
         // Optimistically reflect selected pill immediately for instant feedback
         queueMoodChips.value = queueMoodChips.value.map { it.copy(isSelected = it.title == chip.title) }
@@ -4220,6 +4220,9 @@ class MusicService :
         Timber.tag(TAG).d("Performing aggressive cache clear for $mediaId")
 
         songUrlCache.remove(mediaId)
+        if (com.mochyy.mochymusic.importer.SoundCloudStream.isSoundCloudId(mediaId)) {
+            com.mochyy.mochymusic.importer.SoundCloudStream.invalidate(mediaId)
+        }
 
         try {
             playerCache.removeResource(mediaId)
@@ -4230,7 +4233,7 @@ class MusicService :
             Timber.tag(TAG).e(e, "Failed to clear player cache for $mediaId")
         }
 
-        if (!mediaId.startsWith("LOCAL_")) {
+        if (!mediaId.startsWith("LOCAL_") && ':' !in mediaId) {
             try {
                 CatalogBackend.forceRefreshStream(mediaId)
                 Timber.tag(TAG).d("Cleared stream caches for $mediaId")
@@ -4932,6 +4935,7 @@ class MusicService :
 
     // a song that failed from one provider starts again from the next one where it left off, youtube's own failures only come here after their recoveries are spent
     private fun forceFallBack(mediaId: String, includeYouTube: Boolean = false, announce: Boolean = true): Boolean {
+        if (com.mochyy.mochymusic.importer.SoundCloudStream.isSoundCloudId(mediaId)) return false
         val failed = resolvedSourceIds[mediaId] ?: return false
         if (failed == com.mochyy.mochymusic.modules.SourceModules.YouTubeId &&
             (!includeYouTube || !dataStore.get(ForcePlaybackKey, false))
@@ -6218,6 +6222,9 @@ class MusicService :
                 ?: throw com.mochyy.mochymusic.playback.custom.NoProviderException(getString(R.string.s3_stream_unavailable_selected))
             return moduleStream(mediaId, route.module, route.stream)
         }
+        if (com.mochyy.mochymusic.importer.SoundCloudStream.isSoundCloudId(mediaId)) {
+            return soundCloudStream(mediaId)
+        }
         // imported files are never looked for online unless explicitly forced by the user
         if (mediaId.startsWith("LOCAL_")) return null
         val skip = recentFailures(mediaId)
@@ -6259,6 +6266,51 @@ class MusicService :
         forgetModuleFacts(mediaId)
         notePlayingFrom(mediaId, PlayingFrom(youTube, "YouTube Music"))
         return null
+    }
+
+    private suspend fun soundCloudStream(mediaId: String): com.mochyy.mochymusic.playback.custom.CustomStreamResult {
+        val resolved = com.mochyy.mochymusic.importer.SoundCloudStream.resolve(mediaId)
+            ?: throw com.mochyy.mochymusic.playback.custom.NoProviderException(getString(R.string.s3_stream_unavailable_selected))
+        resolvedSourceIds[mediaId] = com.mochyy.mochymusic.importer.SoundCloudStream.PROVIDER_ID
+        scope.launch(Dispatchers.IO) { recoverSong(mediaId) }
+        streamFacts.update {
+            it + (mediaId to StreamFacts(
+                codec = resolved.codec,
+                sampleRate = null,
+                fromModule = true,
+            ))
+        }
+        notePlayingFrom(
+            mediaId,
+            PlayingFrom(
+                com.mochyy.mochymusic.importer.SoundCloudStream.PROVIDER_ID,
+                com.mochyy.mochymusic.importer.SoundCloudStream.PROVIDER_NAME,
+                resolved.qualityLabel,
+            ),
+        )
+        val upstream: DataSource.Factory = ResolvingDataSource.Factory(
+            OkHttpDataSource.Factory(streamHttpClient)
+                .setDefaultRequestProperties(com.mochyy.mochymusic.importer.SoundCloudStream.playbackHeaders),
+        ) { spec ->
+            if (com.mochyy.mochymusic.utils.OfflineMode.isOn) throw com.mochyy.mochymusic.backend.OfflineModeException()
+            spec
+        }
+        val cacheKey = "${ModuleCacheKeyPrefix}soundcloud|$mediaId"
+        val guardedSource: DataSource.Factory = if (!resolved.isHls && playerCacheLimit != 0) {
+            CacheDataSource.Factory()
+                .setCache(playerCache)
+                .setUpstreamDataSourceFactory(upstream)
+                .setFlags(FLAG_IGNORE_CACHE_ON_ERROR)
+        } else {
+            upstream
+        }
+        return com.mochyy.mochymusic.playback.custom.CustomStreamResult(
+            streamUrl = resolved.url,
+            isHls = resolved.isHls,
+            source = "${com.mochyy.mochymusic.importer.SoundCloudStream.PROVIDER_NAME} · ${resolved.qualityLabel}",
+            cacheKey = if (resolved.isHls) null else cacheKey,
+            guardedSource = guardedSource,
+        )
     }
 
     private fun moduleStream(

@@ -39,8 +39,14 @@ class TrackMatcher(
         val key = "${normalizeTitle(track.title)}|${normalizeText(track.artist)}|${track.durationMs?.div(5000)}"
         val (searched, cached) = synchronized(cache) { cache.containsKey(key) to cache[key] }
         val result = if (searched) cached else findBest(track).also { synchronized(cache) { cache[key] = it } }
-        if (result != null) matches?.remember(track, source, result)
-        return result
+        if (result != null) {
+            matches?.remember(track, source, result)
+            return result
+        }
+        if (source == ImportSource.SOUNDCLOUD || SoundCloudStream.fromSourceId(track.sourceId) != null) {
+            return SoundCloudStream.toFallbackSongItem(track)
+        }
+        return null
     }
 
     /** writes the matches noted so far. called once per batch of tracks rather than per song */
@@ -83,11 +89,28 @@ class TrackMatcher(
         } else emptyList()
         pick(track, altSongs, SONG_ACCEPT)?.let { return it }
 
+        // SoundCloud uploaders are often fan accounts, so try searching just the cleaned title without the uploader name
+        val scTitleQuery = if (source == ImportSource.SOUNDCLOUD) {
+            soundCloudTitleOnlyQuery(track.title).takeIf {
+                it.isNotBlank() && !it.equals(query, ignoreCase = true) && !it.equals(altQuery, ignoreCase = true)
+            }
+        } else null
+        val scTitleSongs = if (scTitleQuery != null) {
+            search(scTitleQuery, com.mochyy.mochymusic.module.catalog.SearchFilter.FILTER_SONG).map { it to score(track, it) }
+        } else emptyList()
+        pick(track, scTitleSongs, SONG_ACCEPT)?.let { return it }
+
         // some tracks only exist as uploads/videos on youtube
         val videos = search(query, com.mochyy.mochymusic.module.catalog.SearchFilter.FILTER_VIDEO).map { it to score(track, it) }
         pick(track, videos, VIDEO_ACCEPT)?.let { return it }
 
-        return pick(track, songs + altSongs, SONG_FALLBACK_ACCEPT)
+        val altVideos = if (scTitleQuery != null) {
+            search(scTitleQuery, com.mochyy.mochymusic.module.catalog.SearchFilter.FILTER_VIDEO).map { it to score(track, it) }
+        } else emptyList()
+        pick(track, altVideos, VIDEO_ACCEPT)?.let { return it }
+
+        return pick(track, songs + altSongs + scTitleSongs, SONG_FALLBACK_ACCEPT)
+            ?: pick(track, altVideos, VIDEO_FALLBACK_ACCEPT)
     }
 
     private fun fallbackSearchQuery(track: ImportedTrack, primary: String): String? {
@@ -116,6 +139,7 @@ class TrackMatcher(
     }
 
     private suspend fun search(query: String, filter: com.mochyy.mochymusic.module.catalog.SearchFilter): List<SongItem> {
+        if (!CatalogBackend.isAvailable.value) return emptyList()
         repeat(3) { attempt ->
             try {
                 val result = CatalogBackend.search(query, filter).getOrThrow()
@@ -146,6 +170,20 @@ class TrackMatcher(
             titleScore = max(titleScore, similarity(targetTitle, targetArtists.fold(candidateTitle) { acc, a -> acc.replace(a, " ") }.trim()))
         }
 
+        // symmetric case: SoundCloud titles often embed the real artist while the uploader is a fan channel
+        if (artistScore < 0.6 && candidateArtists.any { it.length >= 2 && " $targetTitle ".contains(" $it ") }) {
+            val strippedTarget = candidateArtists.fold(" $targetTitle ") { acc, a ->
+                if (a.length >= 2) acc.replace(" $a ", " ") else acc
+            }.replace(Regex("\\s+"), " ").trim()
+            if (strippedTarget.isNotEmpty()) {
+                val strippedSim = similarity(strippedTarget, candidateTitle)
+                if (strippedSim >= 0.7) {
+                    artistScore = 0.85
+                    titleScore = max(titleScore, strippedSim)
+                }
+            }
+        }
+
         val durationScore = durationScore(track.durationMs, candidate.duration)
 
         // a remix/live/stage take the source didn't ask for is a different song, whole words on the raw titles since cleaning drops live markers and live is inside alive
@@ -156,8 +194,14 @@ class TrackMatcher(
         } * VERSION_PENALTY
 
         if (titleScore < MIN_TITLE) return 0.0
+        val soundCloudFanUploadMatch = source == ImportSource.SOUNDCLOUD &&
+            artistScore < 0.2 &&
+            titleScore >= 0.85 &&
+            targetTitle.contains(' ') &&
+            durationScore >= 0.6
+        if (soundCloudFanUploadMatch) artistScore = 0.5
         // punish unrelated artists so homonymous songs don't pass on title and duration alone
-        val artistMismatchPenalty = if (targetArtists.isNotEmpty() && candidateArtists.isNotEmpty() && artistScore < 0.2) 0.45 else 0.0
+        val artistMismatchPenalty = if (!soundCloudFanUploadMatch && targetArtists.isNotEmpty() && candidateArtists.isNotEmpty() && artistScore < 0.2) 0.45 else 0.0
         return titleScore * 0.5 + artistScore * 0.25 + durationScore * 0.25 +
             albumScore(track.album, candidate.album?.name) + uploadScore(candidate) - versionPenalty - artistMismatchPenalty
     }
@@ -196,6 +240,7 @@ class TrackMatcher(
     companion object {
         private const val SONG_ACCEPT = 0.62
         private const val VIDEO_ACCEPT = 0.7
+        private const val VIDEO_FALLBACK_ACCEPT = 0.62
         private const val SONG_FALLBACK_ACCEPT = 0.5
         private const val MIN_TITLE = 0.45
 
@@ -221,11 +266,21 @@ class TrackMatcher(
         )
         private val FEAT_TAIL = Regex("\\s(feat\\.?|ft\\.?|featuring)\\s.*$", RegexOption.IGNORE_CASE)
         private val ARTIST_SPLIT = Regex("\\s*(,|&|;|/|\\sx\\s|\\sand\\s|\\sfeat\\.?\\s|\\sft\\.?\\s|\\sfeaturing\\s|\\swith\\s)\\s*", RegexOption.IGNORE_CASE)
+        private val URL_DOMAIN_NOISE = Regex("""\b[a-z0-9-]+\.(?:com|net|org|io|co|vn|be|me|tv|fm)\b""", RegexOption.IGNORE_CASE)
         private val NON_WORD = Regex("[^\\p{L}\\p{N}]+")
         private val MARKS = Regex("\\p{M}+")
 
         fun splitArtists(artist: String): List<String> =
             artist.replace('\u00A0', ' ').split(ARTIST_SPLIT).map { it.trim() }.filter { it.isNotEmpty() }
+
+        internal fun soundCloudTitleOnlyQuery(title: String): String =
+            cleanTitleForSearch(title)
+                .replace(URL_DOMAIN_NOISE, " ")
+                .replace("//", " ")
+                .replace('|', ' ')
+                .replace(Regex("""[^\p{L}\p{N}\s'’&()\-]"""), " ")
+                .replace(Regex("\\s+"), " ")
+                .trim()
 
         private fun cleanTitleForSearch(title: String): String =
             title.replace(NOISE_IN_BRACKETS, " ").replace(DASH_SUFFIX, "").replace(FEAT_TAIL, "").replace(Regex("\\s+"), " ").trim()

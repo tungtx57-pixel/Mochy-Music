@@ -127,7 +127,7 @@ object SongAboutLoader {
         )
 
         launch {
-            val description = if (song.id.startsWith("LOCAL_") || !hasCatalog) null
+            val description = if (song.id.startsWith("LOCAL_") || ':' in song.id || !hasCatalog) null
             else CatalogBackend.getMediaInfo(song.id).getOrNull()?.description?.trim()?.takeIf { it.isNotEmpty() }
             publish { it.copy(youtubeDone = true, youtubeDescription = description) }
         }
@@ -240,7 +240,7 @@ object SongAboutLoader {
                 AccountService.SPOTIFY,
                 spotifyId?.let { "https://open.spotify.com/track/$it" } ?: "https://open.spotify.com/search/$query",
             ),
-            StoreLink(AccountService.YOUTUBE_MUSIC, "https://music.youtube.com/watch?v=${song.id}").takeIf { !song.id.startsWith("LOCAL_") },
+            StoreLink(AccountService.YOUTUBE_MUSIC, "https://music.youtube.com/watch?v=${song.id}").takeIf { !song.id.startsWith("LOCAL_") && ':' !in song.id },
             StoreLink(
                 AccountService.APPLE_MUSIC,
                 appleMusicId?.let { "https://music.apple.com/song/$it" } ?: "https://music.apple.com/search?term=$query",

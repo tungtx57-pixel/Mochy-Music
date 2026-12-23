@@ -161,6 +161,48 @@ constructor(
             // a song a paired computer shares is saved from the computer's own file
             com.mochyy.mochymusic.link.phone.ComputerFiles.streamUrl(mediaId)?.let { return@Factory dataSpec.withUri(it.toUri()) }
 
+            if (com.mochyy.mochymusic.importer.SoundCloudStream.isSoundCloudId(mediaId)) {
+                val progressive = runBlocking(Dispatchers.IO) {
+                    com.mochyy.mochymusic.importer.SoundCloudStream.resolve(mediaId, allowHls = false)
+                }
+                if (progressive != null) {
+                    val (mimeType, codecs) = savedFormatOf(progressive.codec)
+                    database.query {
+                        upsert(
+                            FormatEntity(
+                                id = mediaId,
+                                itag = -1,
+                                mimeType = mimeType,
+                                codecs = codecs,
+                                bitrate = 0,
+                                sampleRate = null,
+                                contentLength = 0L,
+                                loudnessDb = null,
+                                perceptualLoudnessDb = null,
+                                playbackUrl = null,
+                            ),
+                        )
+                        val existing = getSongByIdBlocking(mediaId)?.song
+                        if (existing != null && existing.dateDownload == null) {
+                            upsert(existing.copy(dateDownload = LocalDateTime.now()))
+                        }
+                    }
+                    return@Factory dataSpec.buildUpon()
+                        .setUri(progressive.url.toUri())
+                        .setHttpRequestHeaders(dataSpec.httpRequestHeaders + com.mochyy.mochymusic.importer.SoundCloudStream.playbackHeaders)
+                        .build()
+                }
+                moduleDownload(mediaId)?.let { found ->
+                    return@Factory dataSpec.buildUpon()
+                        .setUri(found.url.toUri())
+                        .setCustomData(if (com.mochyy.mochymusic.modules.security.ModuleTraffic.restricted(found.providerId))
+                            ModuleStreamFactory(found.providerId, found.url, found.headers) else null)
+                        .setHttpRequestHeaders(dataSpec.httpRequestHeaders + found.headers)
+                        .build()
+                }
+                throw java.io.IOException("SoundCloud stream unavailable for offline download")
+            }
+
             moduleDownload(mediaId)?.let { found ->
                 return@Factory dataSpec.buildUpon()
                     .setUri(found.url.toUri())

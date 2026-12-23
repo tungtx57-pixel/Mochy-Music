@@ -82,7 +82,15 @@ object LinkImporter {
         "apple.co",
         "link.tidal.com",
         "deezer.page.link", "link.deezer.com", "dzr.page.link",
-        "on.soundcloud.com",
+        "on.soundcloud.com", "soundcloud.app.goo.gl", "snd.sc",
+    )
+    private val BARE_URL_REGEX = Regex(
+        """(?:(?:[a-z0-9-]+\.)?(?:soundcloud\.com|soundcloud\.app\.goo\.gl|snd\.sc|spotify\.com|spoti\.fi|apple\.com|apple\.co|tidal\.com|deezer\.com|dzr\.page\.link|youtube\.com|youtu\.be)/\S+)""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val SOUNDCLOUD_URL_REGEX = Regex(
+        """https?://(?:(?:www|m|mobile)\.)?soundcloud\.com/[^\s"'<>]+""",
+        RegexOption.IGNORE_CASE,
     )
 
     // Tidal's public web-player read token (used across storefronts when fetching public playlist/album metadata)
@@ -100,7 +108,7 @@ object LinkImporter {
             "music.apple.com" in text || "itunes.apple.com" in text || "apple.co/" in text -> LinkSource.APPLE_MUSIC
             "tidal.com" in text -> LinkSource.TIDAL
             "deezer" in text || "dzr.page.link" in text -> LinkSource.DEEZER
-            "soundcloud.com" in text -> LinkSource.SOUNDCLOUD
+            "soundcloud.com" in text || "soundcloud.app.goo.gl" in text || "snd.sc/" in text -> LinkSource.SOUNDCLOUD
             "youtube.com" in text || "youtu.be" in text -> LinkSource.YOUTUBE
             else -> null
         }
@@ -137,16 +145,35 @@ object LinkImporter {
     /** share sheets often paste "check out this playlist! https://…" - take just the url */
     private fun extractUrl(text: String): String? {
         if (text.startsWith("spotify:", ignoreCase = true)) return text
-        return Regex("""https?://\S+""").find(text)?.value?.trimEnd('.', ',', ')', '"', '\'', '>', ']')
+        Regex("""https?://\S+""").find(text)?.value
+            ?.trimEnd('.', ',', ')', '"', '\'', '>', ']')
+            ?.let { return it }
+        return BARE_URL_REGEX.find(text)?.value
+            ?.trimEnd('.', ',', ')', '"', '\'', '>', ']')
+            ?.let { "https://$it" }
     }
 
     /** short links redirect to the real page; some go through an html page that holds the real url */
     private suspend fun resolveShortLink(url: String): String {
-        val response = get(url)
-        val finalUrl = response.call.request.url.toString()
+        var current = url
+        var response = get(current)
+        repeat(5) {
+            if (response.status.value !in 300..399) return@repeat
+            val location = response.headers["Location"]?.trim()?.takeIf { it.isNotEmpty() } ?: return@repeat
+            val next = runCatching { java.net.URI(current).resolve(location).toString() }.getOrNull() ?: return@repeat
+            if (next == current) return@repeat
+            current = next
+            if (SoundCloudLink.isResolvedUrl(current)) return current
+            response = get(current)
+        }
+        val finalUrl = response.call.request.url.toString().ifBlank { current }
+        if (SoundCloudLink.isResolvedUrl(finalUrl)) return finalUrl
         val matchers = listOf(SPOTIFY_REGEX, APPLE_REGEX, TIDAL_REGEX, DEEZER_REGEX, YT_LIST_REGEX)
         if (matchers.any { it.containsMatchIn(finalUrl) }) return finalUrl
         val body = runCatching { response.bodyAsText() }.getOrDefault("")
+        if (SHORT_LINK_HOSTS.any { finalUrl.contains(it, ignoreCase = true) }) {
+            SOUNDCLOUD_URL_REGEX.find(body)?.value?.let { return decodeEntities(it) }
+        }
         SPOTIFY_REGEX.find(body)?.let { return "https://open.spotify.com/${it.groupValues[1].lowercase()}/${it.groupValues[2]}" }
         APPLE_REGEX.find(body)?.let {
             val sf = it.groupValues[1].ifBlank { "us" }.lowercase()

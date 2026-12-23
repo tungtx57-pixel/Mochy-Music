@@ -42,6 +42,10 @@ internal fun ProviderSquircle(service: AccountService, size: Dp = 40.dp, modifie
             Brush.verticalGradient(listOf(Color(0xFFFA5C70), Color(0xFFFA2D48))),
             zoom = 1.1f,
         )
+        AccountService.SOUNDCLOUD -> ProviderArt(
+            R.drawable.provider_soundcloud,
+            Brush.verticalGradient(listOf(Color(0xFFFF7700), Color(0xFFFF3300))),
+        )
     }
     Box(
         modifier = modifier

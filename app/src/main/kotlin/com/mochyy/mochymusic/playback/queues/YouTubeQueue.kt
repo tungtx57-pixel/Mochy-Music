@@ -31,7 +31,7 @@ class YouTubeQueue(
     override suspend fun getInitialStatus(): Queue.Status {
         return withContext(IO) {
             val seedId = preloadItem?.id ?: endpoint.videoId
-            if (seedId != null && seedId.startsWith("LOCAL_")) {
+            if (seedId != null && (seedId.startsWith("LOCAL_") || ':' in seedId)) {
                 val localItem = preloadItem?.toMediaItem()
                 return@withContext Queue.Status(
                     title = preloadItem?.title,

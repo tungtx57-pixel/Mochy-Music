@@ -70,4 +70,73 @@ class TrackMatcherTest {
         assertNull(matcher.pick(target, listOf(wrongArtist to wrongScore)))
         assertEquals(rightArtist, matcher.pick(target, listOf(wrongArtist to wrongScore, rightArtist to rightScore)))
     }
+
+    @Test
+    fun matchesSoundCloudEmbeddedArtistFromFanUploader() {
+        val target = ImportedTrack(
+            title = "Thì Thôi - Reddy",
+            artist = "ngoc huyen",
+            album = null,
+            durationMs = 356_000L,
+        )
+        val candidate = SongItem(
+            id = "sc1",
+            title = "Thì Thôi",
+            artists = listOf(CatalogArtistRef(name = "Reddy", id = null)),
+            album = null,
+            duration = 356,
+            thumbnail = "",
+            explicit = false,
+        )
+        val matcher = TrackMatcher(source = ImportSource.SOUNDCLOUD)
+        val score = matcher.score(target, candidate)
+        assertTrue("Expected score >= 0.8 but was $score", score >= 0.8)
+        assertEquals(candidate, matcher.pick(target, listOf(candidate to score)))
+    }
+
+    @Test
+    fun matchesSoundCloudFanReuploadWithExactTitleAndDuration() {
+        val target = ImportedTrack(
+            title = "Kẻ Điên Tin Vào Tình Yêu (Lofi Ver.) - Lil Zpoet x Freak D",
+            artist = "#Hwungg 🥀",
+            album = null,
+            durationMs = 225_500L,
+        )
+        val candidate = SongItem(
+            id = "sc2",
+            title = "Kẻ Điên Tin Vào Tình Yêu (Lofi Ver.) - Lil Zpoet x Freak D",
+            artists = listOf(CatalogArtistRef(name = "Freak D Music", id = null)),
+            album = null,
+            duration = 226,
+            thumbnail = "",
+            explicit = false,
+        )
+        val matcher = TrackMatcher(source = ImportSource.SOUNDCLOUD)
+        val score = matcher.score(target, candidate)
+        assertTrue("Expected score >= 0.8 but was $score", score >= 0.8)
+        assertEquals(candidate, matcher.pick(target, listOf(candidate to score)))
+    }
+
+    @Test
+    fun fallsBackToSoundCloudIdWhenCatalogUnavailable() = kotlinx.coroutines.runBlocking {
+        val scTrack = ImportedTrack(
+            title = "SoundCloud Exclusive Remix",
+            artist = "DJ Test",
+            album = null,
+            durationMs = 215_000L,
+            thumbnailUrl = "https://i1.sndcdn.com/artworks-test-t500x500.jpg",
+            sourceId = "soundcloud:track:2274875582",
+        )
+        val otherTrack = ImportedTrack(
+            title = "Other Track",
+            artist = "Some Artist",
+            album = null,
+            durationMs = 180_000L,
+        )
+        val scMatched = TrackMatcher(source = ImportSource.SOUNDCLOUD).match(scTrack)
+        assertEquals("sc:2274875582", scMatched?.id)
+        assertEquals("SoundCloud Exclusive Remix", scMatched?.title)
+        assertEquals(215, scMatched?.duration)
+        assertNull(TrackMatcher(source = ImportSource.SPOTIFY).match(otherTrack))
+    }
 }

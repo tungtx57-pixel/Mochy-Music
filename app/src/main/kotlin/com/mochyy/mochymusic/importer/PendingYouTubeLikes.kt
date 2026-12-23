@@ -23,7 +23,7 @@ object PendingYouTubeLikes {
     }
 
     fun set(context: Context, id: String, liked: Boolean) {
-        if (id.isBlank()) return
+        if (id.isBlank() || id.startsWith("LOCAL_") || ':' in id) return
         synchronized(lock) {
             val current = readStatesLocked(context).toMutableMap()
             current[id] = liked
@@ -35,7 +35,7 @@ object PendingYouTubeLikes {
         if (ids.isEmpty()) return
         synchronized(lock) {
             val current = readStatesLocked(context).toMutableMap()
-            ids.forEach { if (it.isNotBlank()) current[it] = true }
+            ids.forEach { if (it.isNotBlank() && !it.startsWith("LOCAL_") && ':' !in it) current[it] = true }
             writeLocked(context, current)
         }
     }

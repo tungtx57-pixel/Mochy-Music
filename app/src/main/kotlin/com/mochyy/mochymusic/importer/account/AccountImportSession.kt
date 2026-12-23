@@ -64,6 +64,7 @@ class AccountImportSession(
         AccountService.APPLE_MUSIC -> AppleMusicConnector
         AccountService.TIDAL -> TidalConnector
         AccountService.YOUTUBE_MUSIC -> null
+        AccountService.SOUNDCLOUD -> SoundCloudConnector
     }
 
     private val _state = MutableStateFlow<AccountImportState>(
@@ -193,15 +194,33 @@ class AccountImportSession(
         connectSignal.trySend(Unit)
     }
 
-    /** Apple also keeps the user token as a cookie on music.apple.com. */
+    /** Apple also keeps the user token as a cookie on music.apple.com; SoundCloud keeps oauth_token on soundcloud.com. */
     fun onCookies(cookieHeader: String?) {
         if (library != null || cookieHeader.isNullOrBlank()) return
+        var found = false
         cookieHeader.split(';').forEach { pair ->
-            if (pair.substringBefore('=').trim().equals("media-user-token", ignoreCase = true)) {
-                credentials.addHeader("media-user-token", pair.substringAfter('=').trim(), "https://music.apple.com/")
-                connectSignal.trySend(Unit)
+            val name = pair.substringBefore('=').trim()
+            val rawValue = pair.substringAfter('=', "").trim()
+            when {
+                service == AccountService.APPLE_MUSIC && name.equals("media-user-token", ignoreCase = true) -> {
+                    credentials.addHeader("media-user-token", rawValue, "https://music.apple.com/")
+                    found = true
+                }
+                service == AccountService.SOUNDCLOUD && name.equals("oauth_token", ignoreCase = true) -> {
+                    val unquoted = rawValue.trim('"')
+                    val decoded = if ('%' in unquoted) {
+                        runCatching { java.net.URLDecoder.decode(unquoted, "UTF-8") }.getOrDefault(unquoted)
+                    } else {
+                        unquoted
+                    }.trim()
+                    if (decoded.length >= 15) {
+                        credentials.addHeader("authorization", "OAuth $decoded", "https://api-v2.soundcloud.com/")
+                        found = true
+                    }
+                }
             }
         }
+        if (found) connectSignal.trySend(Unit)
     }
 
     /** Forget this session (the caller clears the web cookies) and sign in again. */

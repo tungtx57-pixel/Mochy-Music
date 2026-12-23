@@ -135,6 +135,10 @@
     <string name="s3_link_soundcloud_denied">SoundCloud didn\'t let us in. Try again in a bit.</string>
     <string name="s3_link_soundcloud_page_changed">SoundCloud changed its page, so we can\'t read links from it right now.</string>
     <string name="s3_link_soundcloud_playlist_name">SoundCloud playlist</string>
+    <string name="s3_link_soundcloud_likes_name">%1$s · Likes</string>
+    <string name="s3_link_soundcloud_tracks_name">%1$s · Tracks</string>
+    <string name="s3_link_soundcloud_reposts_name">%1$s · Reposts</string>
+    <string name="s3_account_soundcloud_liked">Liked tracks</string>
 
     <!-- Account import -->
     <string name="s3_account_cant_reach">Couldn\'t reach %1$s. Check your connection.</string>

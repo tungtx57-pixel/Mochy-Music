@@ -753,7 +753,7 @@ class SyncUtils @Inject constructor(
         val artist = database.song(s.id).firstOrNull()?.artists?.firstOrNull()?.name
         if (artist != null) scrobbler.love(artist, s.title, s.liked)
 
-        if (s.isLocal) return@withContext
+        if (s.isLocal || s.id.startsWith("LOCAL_") || ':' in s.id) return@withContext
         if (s.id in excludedFromYouTube()) return@withContext
 
         if (!isLoggedIn()) {

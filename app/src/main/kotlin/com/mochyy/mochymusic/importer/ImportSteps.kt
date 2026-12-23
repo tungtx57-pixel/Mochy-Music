@@ -91,22 +91,23 @@ internal class ImportSteps(
         progress.update { it.copy(likedAdded = it.likedAdded + newlyLiked.size) }
 
         // remembered either way: a like that fails now (or before signing in) goes up on the next sync
-        PendingYouTubeLikes.add(context, newlyLiked)
-        if (mirror && newlyLiked.isNotEmpty()) {
+        val ytLiked = newlyLiked.filterNot { it.startsWith("LOCAL_") || ':' in it }
+        PendingYouTubeLikes.add(context, ytLiked)
+        if (mirror && ytLiked.isNotEmpty()) {
             progress.update { it.copy(currentLabel = context.getString(R.string.msg_liking_songs_on_youtube)) }
             val pushed = mutableListOf<String>()
-            newlyLiked.forEach { id ->
+            ytLiked.forEach { id ->
                 coroutineContext.ensureActive()
                 if (CatalogBackend.likeVideo(id, true).isSuccess) pushed += id
                 delay(LIKE_DELAY_MS)
             }
             PendingYouTubeLikes.remove(context, pushed)
-            if (pushed.size < newlyLiked.size) {
+            if (pushed.size < ytLiked.size) {
                 progress.update {
                     it.copy(
                         youtubeFailures = it.youtubeFailures + context.getString(
                             R.string.msg_liked_songs_youtube_retry,
-                            newlyLiked.size - pushed.size,
+                            ytLiked.size - pushed.size,
                         ),
                     )
                 }
@@ -233,10 +234,11 @@ internal class ImportSteps(
 
         // already linked to youtube: keep both sides in step and record setVideoIds for later deletes/reorders
         val browseId = playlist.browseId
-        if (browseId != null && signedIn && added.isNotEmpty()) {
+        val ytAdded = added.filterNot { it.startsWith("LOCAL_") || ':' in it }
+        if (browseId != null && signedIn && ytAdded.isNotEmpty()) {
             progress.update { it.copy(currentLabel = context.getString(R.string.msg_adding_to_playlist_youtube, playlist.name)) }
-            PlaylistAddedHere.add(context, playlist.id, added)
-            CatalogBackend.addVideosToPlaylistWithSetVideoIds(browseId, added).onSuccess { pairs ->
+            PlaylistAddedHere.add(context, playlist.id, ytAdded)
+            CatalogBackend.addVideosToPlaylistWithSetVideoIds(browseId, ytAdded).onSuccess { pairs ->
                 PlaylistAddedHere.confirmAdded(context, playlist.id, pairs.map { it.first })
                 if (pairs.isNotEmpty()) {
                     val queues = pairs.groupBy({ it.first }, { it.second }).mapValues { ArrayDeque(it.value) }

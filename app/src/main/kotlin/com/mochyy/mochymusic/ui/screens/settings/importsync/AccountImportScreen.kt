@@ -253,6 +253,12 @@ internal fun AccountService.onSignInTick(
         AccountService.TIDAL, AccountService.YOUTUBE_MUSIC -> {
             Unit
         }
+
+        AccountService.SOUNDCLOUD -> {
+            val manager = CookieManager.getInstance()
+            onCookies(manager.getCookie("https://soundcloud.com"))
+            onCookies(manager.getCookie("https://m.soundcloud.com"))
+        }
     }
 }
 
